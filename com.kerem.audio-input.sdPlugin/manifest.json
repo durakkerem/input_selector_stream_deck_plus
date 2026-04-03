@@ -1,0 +1,60 @@
+{
+  "Actions": [
+    {
+      "Icon": "imgs/action-icon",
+      "Name": "Audio Input Selector",
+      "Controllers": [
+        "Encoder"
+      ],
+      "Encoder": {
+        "layout": "layouts/audio-input.json",
+        "TriggerDescription": {
+          "Rotate": "Cycle input device",
+          "Push": "Refresh devices",
+          "Touch": "Refresh devices"
+        }
+      },
+      "States": [
+        {
+          "Image": "imgs/action-icon"
+        }
+      ],
+      "UUID": "com.kerem.audio-input.selector"
+    },
+    {
+      "Icon": "imgs/cursor-icon",
+      "Name": "Launch Cursor",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "imgs/cursor-key",
+          "TitleAlignment": "bottom",
+          "FontSize": 10
+        }
+      ],
+      "UUID": "com.kerem.audio-input.launch-cursor"
+    }
+  ],
+  "Author": "Kerem Durak",
+  "Name": "Kerem's Toolbox",
+  "Category": "Kerem's Toolbox",
+  "CategoryIcon": "imgs/plugin-icon",
+  "CodePath": "bin/run.sh",
+  "Description": "Cycle macOS audio input devices with the dial. LCD shows the active device.",
+  "Icon": "imgs/plugin-icon",
+  "SDKVersion": 3,
+  "Software": {
+    "MinimumVersion": "6.9"
+  },
+  "URL": "https://github.com/durakkerem/input_selector_stream_deck_plus",
+  "OS": [
+    {
+      "Platform": "mac",
+      "MinimumVersion": "12.0"
+    }
+  ],
+  "UUID": "com.kerem.audio-input",
+  "Version": "1.0.0.0"
+}
