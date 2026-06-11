@@ -35,6 +35,69 @@
         }
       ],
       "UUID": "com.kerem.audio-input.launch-cursor"
+    },
+    {
+      "Icon": "imgs/plugin-icon",
+      "Name": "F1 Session Monitor",
+      "Controllers": [
+        "Encoder"
+      ],
+      "Encoder": {
+        "layout": "layouts/f1-session.json",
+        "TriggerDescription": {
+          "Rotate": "Browse race control messages",
+          "Push": "Refresh session data",
+          "Touch": "Refresh session data"
+        }
+      },
+      "States": [
+        {
+          "Image": "imgs/plugin-icon"
+        }
+      ],
+      "UUID": "com.kerem.audio-input.f1-session"
+    },
+    {
+      "Icon": "imgs/plugin-icon",
+      "Name": "F1 Driver Standings",
+      "Controllers": [
+        "Encoder"
+      ],
+      "Encoder": {
+        "layout": "layouts/f1-driver.json",
+        "TriggerDescription": {
+          "Rotate": "Browse drivers by position",
+          "Push": "Refresh standings",
+          "Touch": "Refresh standings"
+        }
+      },
+      "States": [
+        {
+          "Image": "imgs/plugin-icon"
+        }
+      ],
+      "UUID": "com.kerem.audio-input.f1-driver"
+    },
+    {
+      "Icon": "imgs/plugin-icon",
+      "Name": "F1 Car Telemetry",
+      "Controllers": [
+        "Encoder"
+      ],
+      "Encoder": {
+        "layout": "layouts/f1-telemetry.json",
+        "TriggerDescription": {
+          "Rotate": "Switch driver",
+          "Push": "Cycle display mode (telemetry / lap times / tyre)",
+          "Touch": "Refresh"
+        }
+      },
+      "States": [
+        {
+          "Image": "imgs/plugin-icon"
+        }
+      ],
+      "UUID": "com.kerem.audio-input.f1-telemetry"
     }
   ],
   "Author": "Kerem Durak",
@@ -42,7 +105,7 @@
   "Category": "Kerem's Toolbox",
   "CategoryIcon": "imgs/plugin-icon",
   "CodePath": "bin/run.sh",
-  "Description": "Cycle macOS audio input devices with the dial. LCD shows the active device.",
+  "Description": "Audio input selector, Cursor launcher, and OpenF1 live telemetry dashboard.",
   "Icon": "imgs/plugin-icon",
   "SDKVersion": 3,
   "Software": {
@@ -56,5 +119,5 @@
     }
   ],
   "UUID": "com.kerem.audio-input",
-  "Version": "1.0.0.0"
+  "Version": "1.1.0.0"
 }

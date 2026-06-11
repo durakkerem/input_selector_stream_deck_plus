@@ -1,0 +1,43 @@
+{
+  "$schema": "https://schemas.elgato.com/streamdeck/plugins/layout.json",
+  "id": "f1-telemetry-layout",
+  "items": [
+    {
+      "key": "header",
+      "type": "text",
+      "rect": [4, 2, 192, 18],
+      "font": { "size": 12, "weight": 700 },
+      "alignment": "center"
+    },
+    {
+      "key": "speed",
+      "type": "text",
+      "rect": [4, 22, 192, 30],
+      "font": { "size": 22, "weight": 800 },
+      "alignment": "center"
+    },
+    {
+      "key": "throttle_bar",
+      "type": "bar",
+      "rect": [4, 57, 88, 16],
+      "bar_fill_c": [50, 200, 50],
+      "value": 0,
+      "range": { "minimum": 0, "maximum": 100 }
+    },
+    {
+      "key": "brake_bar",
+      "type": "bar",
+      "rect": [108, 57, 88, 16],
+      "bar_fill_c": [220, 50, 50],
+      "value": 0,
+      "range": { "minimum": 0, "maximum": 100 }
+    },
+    {
+      "key": "stats",
+      "type": "text",
+      "rect": [4, 77, 192, 18],
+      "font": { "size": 11, "weight": 400 },
+      "alignment": "center"
+    }
+  ]
+}
