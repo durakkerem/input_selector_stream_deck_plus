@@ -8200,7 +8200,591 @@ let LaunchCursor = (() => {
     return _classThis;
 })();
 
+const BASE_URL = "https://api.openf1.org/v1";
+// ── Cache ───────────────────────────────────────────────────────────────────
+class TTLCache {
+    ttlMs;
+    value = null;
+    expiresAt = 0;
+    constructor(ttlMs) {
+        this.ttlMs = ttlMs;
+    }
+    get() {
+        return Date.now() < this.expiresAt ? this.value : null;
+    }
+    set(value) {
+        this.value = value;
+        this.expiresAt = Date.now() + this.ttlMs;
+    }
+}
+// ── HTTP ────────────────────────────────────────────────────────────────────
+// Keys are NOT encoded so filter operators like > and >= pass through literally.
+async function fetchAPI(path, params = {}) {
+    const qs = Object.entries(params)
+        .map(([k, v]) => `${k}=${encodeURIComponent(String(v))}`)
+        .join("&");
+    const url = `${BASE_URL}/${path}${qs ? `?${qs}` : ""}`;
+    const res = await fetch(url, { headers: { Accept: "application/json" } });
+    if (!res.ok)
+        throw new Error(`OpenF1 ${path}: HTTP ${res.status}`);
+    return res.json();
+}
+function latestByDriver(items) {
+    const map = new Map();
+    for (const item of items) {
+        const existing = map.get(item.driver_number);
+        if (!existing || item.date > existing.date)
+            map.set(item.driver_number, item);
+    }
+    return map;
+}
+// ── Session ─────────────────────────────────────────────────────────────────
+const sessionCache = new TTLCache(30_000);
+async function getLatestSession() {
+    const cached = sessionCache.get();
+    if (cached)
+        return cached;
+    const data = await fetchAPI("sessions", { session_key: "latest" });
+    const s = data[0] ?? null;
+    if (s)
+        sessionCache.set(s);
+    return s;
+}
+// ── Drivers ──────────────────────────────────────────────────────────────────
+const driverCache = new TTLCache(120_000);
+async function getDrivers(sessionKey) {
+    const cached = driverCache.get();
+    if (cached?.key === sessionKey)
+        return cached.drivers;
+    const drivers = await fetchAPI("drivers", { session_key: sessionKey });
+    driverCache.set({ key: sessionKey, drivers });
+    return drivers;
+}
+// ── Positions ────────────────────────────────────────────────────────────────
+const positionCache = new TTLCache(3_000);
+async function getPositions(sessionKey) {
+    const cached = positionCache.get();
+    if (cached)
+        return cached;
+    const data = await fetchAPI("position", { session_key: sessionKey });
+    const map = latestByDriver(data);
+    positionCache.set(map);
+    return map;
+}
+// ── Intervals ────────────────────────────────────────────────────────────────
+const intervalCache = new TTLCache(3_000);
+async function getIntervals(sessionKey) {
+    const cached = intervalCache.get();
+    if (cached)
+        return cached;
+    const data = await fetchAPI("intervals", { session_key: sessionKey });
+    const map = latestByDriver(data);
+    intervalCache.set(map);
+    return map;
+}
+// ── Car Data ─────────────────────────────────────────────────────────────────
+// Fetches only the last 10 seconds of telemetry to avoid downloading a full race worth of data.
+async function getLatestCarData(sessionKey, driverNumber) {
+    const since = new Date(Date.now() - 10_000).toISOString().replace("Z", "");
+    const data = await fetchAPI("car_data", {
+        session_key: sessionKey,
+        driver_number: driverNumber,
+        "date>": since,
+    });
+    return data.length > 0 ? data[data.length - 1] : null;
+}
+// ── Laps ─────────────────────────────────────────────────────────────────────
+async function getLatestLap(sessionKey, driverNumber) {
+    const data = await fetchAPI("laps", {
+        session_key: sessionKey,
+        driver_number: driverNumber,
+    });
+    return data.length > 0 ? data[data.length - 1] : null;
+}
+// ── Stints ───────────────────────────────────────────────────────────────────
+async function getCurrentStint(sessionKey, driverNumber) {
+    const data = await fetchAPI("stints", {
+        session_key: sessionKey,
+        driver_number: driverNumber,
+    });
+    return data.length > 0 ? data[data.length - 1] : null;
+}
+// ── Weather ──────────────────────────────────────────────────────────────────
+const weatherCache = new TTLCache(30_000);
+async function getWeather(sessionKey) {
+    const cached = weatherCache.get();
+    if (cached)
+        return cached;
+    const data = await fetchAPI("weather", { session_key: sessionKey });
+    const w = data.length > 0 ? data[data.length - 1] : null;
+    if (w)
+        weatherCache.set(w);
+    return w;
+}
+// ── Race Control ─────────────────────────────────────────────────────────────
+const rcCache = new TTLCache(5_000);
+async function getRaceControl(sessionKey) {
+    const cached = rcCache.get();
+    if (cached)
+        return cached;
+    const data = await fetchAPI("race_control", { session_key: sessionKey });
+    rcCache.set(data);
+    return data;
+}
+// ── Formatters ───────────────────────────────────────────────────────────────
+function formatGap(gap) {
+    if (gap === null || gap === 0)
+        return "LEADER";
+    return `+${gap.toFixed(3)}s`;
+}
+function formatInterval(interval) {
+    if (interval === null)
+        return "---";
+    return `+${interval.toFixed(3)}s`;
+}
+function formatLapTime(seconds) {
+    if (seconds === null)
+        return "--:--.---";
+    const m = Math.floor(seconds / 60);
+    const s = (seconds % 60).toFixed(3).padStart(6, "0");
+    return `${m}:${s}`;
+}
+function tyreEmoji(compound) {
+    switch (compound.toUpperCase()) {
+        case "SOFT": return "🔴";
+        case "MEDIUM": return "🟡";
+        case "HARD": return "⚪";
+        case "INTERMEDIATE": return "🟢";
+        case "WET": return "🔵";
+        default: return "⚫";
+    }
+}
+function flagLabel(flag) {
+    switch (flag?.toUpperCase()) {
+        case "GREEN": return "🟢 GREEN";
+        case "YELLOW": return "🟡 YELLOW";
+        case "DOUBLE YELLOW": return "🟡🟡 DBL YLW";
+        case "RED": return "🔴 RED FLAG";
+        case "CHEQUERED": return "🏁 FINISH";
+        case "BLUE": return "🔵 BLUE";
+        case "CLEAR": return "✅ CLEAR";
+        case "BLACK AND WHITE": return "⚠️ B&W FLAG";
+        default: return flag ?? "---";
+    }
+}
+function drsLabel(drs) {
+    if (drs >= 10)
+        return "DRS ON";
+    if (drs > 0)
+        return "DRS✓";
+    return "DRS--";
+}
+
+let F1SessionMonitor = (() => {
+    let _classDecorators = [action({ UUID: "com.kerem.audio-input.f1-session" })];
+    let _classDescriptor;
+    let _classExtraInitializers = [];
+    let _classThis;
+    let _classSuper = SingletonAction;
+    (class extends _classSuper {
+        static { _classThis = this; }
+        static {
+            const _metadata = typeof Symbol === "function" && Symbol.metadata ? Object.create(_classSuper[Symbol.metadata] ?? null) : void 0;
+            __esDecorate(null, _classDescriptor = { value: _classThis }, _classDecorators, { kind: "class", name: _classThis.name, metadata: _metadata }, null, _classExtraInitializers);
+            _classThis = _classDescriptor.value;
+            if (_metadata) Object.defineProperty(_classThis, Symbol.metadata, { enumerable: true, configurable: true, writable: true, value: _metadata });
+            __runInitializers(_classThis, _classExtraInitializers);
+        }
+        pollTimer = null;
+        rcMessages = [];
+        rcIndex = 0;
+        lcdAction = null;
+        async onWillAppear(ev) {
+            if (!ev.action.isDial())
+                return;
+            this.lcdAction = ev.action;
+            await this.refresh();
+            this.pollTimer = setInterval(() => this.refresh().catch(() => { }), 5_000);
+        }
+        onWillDisappear() {
+            if (this.pollTimer !== null) {
+                clearInterval(this.pollTimer);
+                this.pollTimer = null;
+            }
+            this.lcdAction = null;
+        }
+        async refresh() {
+            const action = this.lcdAction;
+            if (!action)
+                return;
+            try {
+                const session = await getLatestSession();
+                if (!session) {
+                    await action.setFeedback({ title: "F1 LIVE", line1: "No active session", line2: "---" });
+                    return;
+                }
+                const [rc, weather] = await Promise.all([
+                    getRaceControl(session.session_key),
+                    getWeather(session.session_key),
+                ]);
+                // Most recent messages first; skip duplicates
+                this.rcMessages = [...rc].reverse();
+                if (this.rcIndex >= this.rcMessages.length)
+                    this.rcIndex = 0;
+                const latestFlag = this.rcMessages.find(m => m.flag);
+                const flagStr = latestFlag ? flagLabel(latestFlag.flag) : "---";
+                const weatherStr = weather
+                    ? `${weather.track_temp.toFixed(0)}°C ${weather.rainfall ? "🌧" : "☀️"} ${weather.wind_speed.toFixed(0)}m/s`
+                    : "";
+                const sessionLabel = `${session.session_type.toUpperCase()}  ${session.circuit_short_name}`;
+                await action.setFeedback({
+                    title: sessionLabel,
+                    line1: flagStr,
+                    line2: weatherStr || (this.rcMessages[0]?.message.substring(0, 20) ?? "No messages"),
+                });
+            }
+            catch (e) {
+                streamDeck.logger.error(`F1Session error: ${e}`);
+                await this.lcdAction?.setFeedback({ title: "F1 SESSION", line1: "API Error", line2: "Retrying…" });
+            }
+        }
+        // Dial rotate: browse race control messages
+        async onDialRotate(ev) {
+            if (this.rcMessages.length === 0)
+                return;
+            const dir = ev.payload.ticks > 0 ? 1 : -1;
+            this.rcIndex = (this.rcIndex + dir + this.rcMessages.length) % this.rcMessages.length;
+            const msg = this.rcMessages[this.rcIndex];
+            const time = msg.date.substring(11, 19);
+            await ev.action.setFeedback({
+                title: `RC ${this.rcIndex + 1}/${this.rcMessages.length}  ${time}`,
+                line1: msg.message.substring(0, 20),
+                line2: msg.message.length > 20 ? msg.message.substring(20, 40) : (flagLabel(msg.flag) || msg.category),
+            });
+        }
+        // Dial press or touch: force refresh and return to live view
+        async onDialDown(ev) {
+            this.rcIndex = 0;
+            this.lcdAction = ev.action;
+            await this.refresh();
+        }
+        async onTouchTap(ev) {
+            this.rcIndex = 0;
+            this.lcdAction = ev.action;
+            await this.refresh();
+        }
+    });
+    return _classThis;
+})();
+
+let F1DriverStandings = (() => {
+    let _classDecorators = [action({ UUID: "com.kerem.audio-input.f1-driver" })];
+    let _classDescriptor;
+    let _classExtraInitializers = [];
+    let _classThis;
+    let _classSuper = SingletonAction;
+    (class extends _classSuper {
+        static { _classThis = this; }
+        static {
+            const _metadata = typeof Symbol === "function" && Symbol.metadata ? Object.create(_classSuper[Symbol.metadata] ?? null) : void 0;
+            __esDecorate(null, _classDescriptor = { value: _classThis }, _classDecorators, { kind: "class", name: _classThis.name, metadata: _metadata }, null, _classExtraInitializers);
+            _classThis = _classDescriptor.value;
+            if (_metadata) Object.defineProperty(_classThis, Symbol.metadata, { enumerable: true, configurable: true, writable: true, value: _metadata });
+            __runInitializers(_classThis, _classExtraInitializers);
+        }
+        pollTimer = null;
+        standings = [];
+        cursor = 0;
+        lcdAction = null;
+        async onWillAppear(ev) {
+            if (!ev.action.isDial())
+                return;
+            this.lcdAction = ev.action;
+            await this.refresh();
+            this.pollTimer = setInterval(() => this.refresh().catch(() => { }), 5_000);
+        }
+        onWillDisappear() {
+            if (this.pollTimer !== null) {
+                clearInterval(this.pollTimer);
+                this.pollTimer = null;
+            }
+            this.lcdAction = null;
+        }
+        async refresh() {
+            const action = this.lcdAction;
+            if (!action)
+                return;
+            try {
+                const session = await getLatestSession();
+                if (!session) {
+                    await action.setFeedback({ title: "F1 STANDINGS", line1: "No session", line2: "---" });
+                    return;
+                }
+                const [drivers, positions, intervals] = await Promise.all([
+                    getDrivers(session.session_key),
+                    getPositions(session.session_key),
+                    getIntervals(session.session_key),
+                ]);
+                const entries = [];
+                for (const [num, pos] of positions) {
+                    const driver = drivers.find(d => d.driver_number === num);
+                    if (!driver)
+                        continue;
+                    const iv = intervals.get(num) ?? null;
+                    entries.push({
+                        driver,
+                        position: pos.position,
+                        gap: iv?.gap_to_leader ?? null,
+                        interval: iv?.interval ?? null,
+                        stint: null,
+                    });
+                }
+                entries.sort((a, b) => a.position - b.position);
+                // Fetch current tyre for the entry currently being viewed (lazy, avoid N+20 calls)
+                if (entries.length > 0) {
+                    const viewedNum = entries[Math.min(this.cursor, entries.length - 1)].driver.driver_number;
+                    try {
+                        const stint = await getCurrentStint(session.session_key, viewedNum);
+                        entries[Math.min(this.cursor, entries.length - 1)].stint = stint;
+                    }
+                    catch { /* tyre info is optional */ }
+                }
+                this.standings = entries;
+                if (this.cursor >= entries.length)
+                    this.cursor = 0;
+                await this.paint(action);
+            }
+            catch (e) {
+                streamDeck.logger.error(`F1Standings error: ${e}`);
+                await this.lcdAction?.setFeedback({ title: "F1 STANDINGS", line1: "API Error", line2: "Retrying…" });
+            }
+        }
+        async paint(action) {
+            if (this.standings.length === 0) {
+                await action.setFeedback({ title: "F1 STANDINGS", line1: "No data yet", line2: "Waiting…" });
+                return;
+            }
+            const e = this.standings[this.cursor];
+            const team = e.driver.team_name.substring(0, 12);
+            const title = `P${e.position}  ${e.driver.name_acronym}  ${team}`;
+            const line1 = formatGap(e.gap);
+            let line2 = `Interval: ${formatInterval(e.interval)}`;
+            if (e.stint) {
+                const emoji = tyreEmoji(e.stint.compound);
+                const age = e.stint.tyre_age_at_start + (e.stint.lap_end !== null ? e.stint.lap_end - e.stint.lap_start : 0);
+                line2 = `${emoji} ${e.stint.compound.substring(0, 4)}  ${age}L · ${formatInterval(e.interval)}`;
+            }
+            await action.setFeedback({ title, line1, line2 });
+        }
+        // Dial rotate: scroll through drivers in position order
+        async onDialRotate(ev) {
+            if (this.standings.length === 0)
+                return;
+            const dir = ev.payload.ticks > 0 ? 1 : -1;
+            this.cursor = (this.cursor + dir + this.standings.length) % this.standings.length;
+            await this.paint(ev.action);
+        }
+        // Dial press: refresh + fetch tyre for current driver
+        async onDialDown(ev) {
+            this.lcdAction = ev.action;
+            await this.refresh();
+        }
+        async onTouchTap(ev) {
+            this.lcdAction = ev.action;
+            await this.refresh();
+        }
+    });
+    return _classThis;
+})();
+
+const MODES = ["telemetry", "laptimes", "tyre"];
+let F1CarTelemetry = (() => {
+    let _classDecorators = [action({ UUID: "com.kerem.audio-input.f1-telemetry" })];
+    let _classDescriptor;
+    let _classExtraInitializers = [];
+    let _classThis;
+    let _classSuper = SingletonAction;
+    (class extends _classSuper {
+        static { _classThis = this; }
+        static {
+            const _metadata = typeof Symbol === "function" && Symbol.metadata ? Object.create(_classSuper[Symbol.metadata] ?? null) : void 0;
+            __esDecorate(null, _classDescriptor = { value: _classThis }, _classDecorators, { kind: "class", name: _classThis.name, metadata: _metadata }, null, _classExtraInitializers);
+            _classThis = _classDescriptor.value;
+            if (_metadata) Object.defineProperty(_classThis, Symbol.metadata, { enumerable: true, configurable: true, writable: true, value: _metadata });
+            __runInitializers(_classThis, _classExtraInitializers);
+        }
+        pollTimer = null;
+        drivers = [];
+        driverCursor = 0;
+        mode = "telemetry";
+        lcdAction = null;
+        async onWillAppear(ev) {
+            if (!ev.action.isDial())
+                return;
+            this.lcdAction = ev.action;
+            await this.refresh();
+            // 2s poll for live car telemetry
+            this.pollTimer = setInterval(() => this.refresh().catch(() => { }), 2_000);
+        }
+        onWillDisappear() {
+            if (this.pollTimer !== null) {
+                clearInterval(this.pollTimer);
+                this.pollTimer = null;
+            }
+            this.lcdAction = null;
+        }
+        async refresh() {
+            const action = this.lcdAction;
+            if (!action)
+                return;
+            try {
+                const session = await getLatestSession();
+                if (!session) {
+                    await action.setFeedback({ header: "F1 TELEMETRY", speed: "No active session", stats: "" });
+                    return;
+                }
+                // Seed driver list sorted by car number; keep stable order across polls
+                if (this.drivers.length === 0) {
+                    this.drivers = (await getDrivers(session.session_key))
+                        .slice()
+                        .sort((a, b) => a.driver_number - b.driver_number);
+                }
+                if (this.drivers.length === 0) {
+                    await action.setFeedback({ header: "F1 TELEMETRY", speed: "No drivers found", stats: "" });
+                    return;
+                }
+                if (this.driverCursor >= this.drivers.length)
+                    this.driverCursor = 0;
+                const driver = this.drivers[this.driverCursor];
+                const positions = await getPositions(session.session_key);
+                const pos = positions.get(driver.driver_number)?.position ?? null;
+                switch (this.mode) {
+                    case "telemetry":
+                        await this.paintTelemetry(action, session.session_key, driver, pos);
+                        break;
+                    case "laptimes":
+                        await this.paintLapTimes(action, session.session_key, driver, pos);
+                        break;
+                    case "tyre":
+                        await this.paintTyre(action, session.session_key, driver, pos);
+                        break;
+                }
+            }
+            catch (e) {
+                streamDeck.logger.error(`F1Telemetry error: ${e}`);
+                await this.lcdAction?.setFeedback({ header: "F1 TELEMETRY", speed: "API Error", stats: "" });
+            }
+        }
+        header(driver, pos, suffix) {
+            const posStr = pos !== null ? `P${pos}` : "P?";
+            return `${driver.name_acronym}  ${posStr}  ${suffix}`;
+        }
+        async paintTelemetry(action, sessionKey, driver, pos) {
+            const car = await getLatestCarData(sessionKey, driver.driver_number);
+            if (!car) {
+                await action.setFeedback({
+                    header: this.header(driver, pos, "LIVE"),
+                    speed: "Awaiting data…",
+                    throttle_bar: 0,
+                    brake_bar: 0,
+                    stats: "",
+                });
+                return;
+            }
+            const throttle = Math.round(car.throttle);
+            // Brake is 0-100 in the API; values >0 mean braking
+            const brake = car.brake > 0 ? Math.min(100, Math.round(car.brake)) : 0;
+            const rpmK = (car.rpm / 1000).toFixed(1);
+            await action.setFeedback({
+                header: this.header(driver, pos, drsLabel(car.drs)),
+                speed: `${car.speed} km/h   G${car.n_gear}`,
+                throttle_bar: throttle,
+                brake_bar: brake,
+                stats: `T:${throttle}%  B:${brake > 0 ? "ON" : "off"}  RPM:${rpmK}k`,
+            });
+        }
+        async paintLapTimes(action, sessionKey, driver, pos) {
+            const lap = await getLatestLap(sessionKey, driver.driver_number);
+            if (!lap) {
+                await action.setFeedback({
+                    header: this.header(driver, pos, "LAP TIMES"),
+                    speed: "No lap data",
+                    throttle_bar: 0,
+                    brake_bar: 0,
+                    stats: "",
+                });
+                return;
+            }
+            const s1 = lap.duration_sector_1?.toFixed(3) ?? "--";
+            const s2 = lap.duration_sector_2?.toFixed(3) ?? "--";
+            const s3 = lap.duration_sector_3?.toFixed(3) ?? "--";
+            await action.setFeedback({
+                header: this.header(driver, pos, `LAP ${lap.lap_number}`),
+                speed: formatLapTime(lap.lap_duration),
+                throttle_bar: 0,
+                brake_bar: 0,
+                stats: `S1:${s1}  S2:${s2}  S3:${s3}`,
+            });
+        }
+        async paintTyre(action, sessionKey, driver, pos) {
+            const [stint, lap] = await Promise.all([
+                getCurrentStint(sessionKey, driver.driver_number),
+                getLatestLap(sessionKey, driver.driver_number),
+            ]);
+            if (!stint) {
+                await action.setFeedback({
+                    header: this.header(driver, pos, "TYRES"),
+                    speed: "No stint data",
+                    throttle_bar: 0,
+                    brake_bar: 0,
+                    stats: "",
+                });
+                return;
+            }
+            const currentLap = lap?.lap_number ?? stint.lap_start;
+            const tyreAge = currentLap - stint.lap_start + stint.tyre_age_at_start;
+            const lapRange = stint.lap_end !== null
+                ? `Laps ${stint.lap_start}–${stint.lap_end}`
+                : `Laps ${stint.lap_start}–${currentLap}`;
+            const emoji = tyreEmoji(stint.compound);
+            // Use throttle bar as a visual age indicator (age as % of 40-lap max stint)
+            const ageBar = Math.min(100, Math.round((tyreAge / 40) * 100));
+            await action.setFeedback({
+                header: this.header(driver, pos, `STINT ${stint.stint_number}`),
+                speed: `${emoji} ${stint.compound}   Age: ${tyreAge}L`,
+                throttle_bar: ageBar,
+                brake_bar: 0,
+                stats: lapRange,
+            });
+        }
+        // Dial rotate: cycle drivers
+        async onDialRotate(ev) {
+            if (this.drivers.length === 0)
+                return;
+            const dir = ev.payload.ticks > 0 ? 1 : -1;
+            this.driverCursor = (this.driverCursor + dir + this.drivers.length) % this.drivers.length;
+            this.lcdAction = ev.action;
+            await this.refresh();
+        }
+        // Dial press: cycle display mode (telemetry → lap times → tyre → …)
+        async onDialDown(ev) {
+            this.mode = MODES[(MODES.indexOf(this.mode) + 1) % MODES.length];
+            this.lcdAction = ev.action;
+            await this.refresh();
+        }
+        // Touch: force refresh, stay on current driver/mode
+        async onTouchTap(ev) {
+            this.lcdAction = ev.action;
+            await this.refresh();
+        }
+    });
+    return _classThis;
+})();
+
 streamDeck.actions.registerAction(new AudioInputSelector());
 streamDeck.actions.registerAction(new LaunchCursor());
+streamDeck.actions.registerAction(new F1SessionMonitor());
+streamDeck.actions.registerAction(new F1DriverStandings());
+streamDeck.actions.registerAction(new F1CarTelemetry());
 streamDeck.connect();
 //# sourceMappingURL=plugin.js.map
